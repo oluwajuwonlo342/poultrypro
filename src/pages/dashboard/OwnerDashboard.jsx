@@ -12,6 +12,9 @@ import {
   Plus,
   Bot,
   RefreshCw,
+  MessageSquarePlus,
+  History,
+  Trash2,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -27,6 +30,11 @@ import {
 import api from '../../api/axios';
 import { useFarm } from '../../context/FarmContext';
 
+const DEFAULT_WELCOME = {
+  role: 'assistant',
+  content: 'Hi! Ask me anything—general questions, poultry health & feed advice, or live insights about your farm.',
+};
+
 export default function OwnerDashboard() {
   const { activeFarm, hasPermission } = useFarm();
   const [range, setRange] = useState('30d');
@@ -34,10 +42,13 @@ export default function OwnerDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // Smart Farm Assistant state
+  // Smart Farm Assistant state with saved conversations
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [conversations, setConversations] = useState([]);
+  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [question, setQuestion] = useState('');
-  const [answer, setAnswer] = useState('');
+  const [messages, setMessages] = useState([DEFAULT_WELCOME]);
   const [asking, setAsking] = useState(false);
 
   const fetchDashboard = () => {
@@ -53,19 +64,84 @@ export default function OwnerDashboard() {
       .finally(() => setLoading(false));
   };
 
+  const fetchConversations = async () => {
+    if (!activeFarm?._id) return;
+    try {
+      const res = await api.get('/assistant/conversations');
+      setConversations(res.data || []);
+    } catch {
+      // ignore if empty
+    }
+  };
+
   useEffect(() => {
     fetchDashboard();
+    // Reset active chat when switching farms and load that farm's saved chats
+    setActiveConversationId(null);
+    setMessages([DEFAULT_WELCOME]);
+    fetchConversations();
   }, [activeFarm?._id, range]);
+
+  const handleNewChat = () => {
+    setActiveConversationId(null);
+    setMessages([DEFAULT_WELCOME]);
+    setQuestion('');
+    setHistoryOpen(false);
+  };
+
+  const handleSelectConversation = async (convId) => {
+    try {
+      const res = await api.get(`/assistant/conversations/${convId}`);
+      setActiveConversationId(res.data._id);
+      setMessages(res.data.messages?.length ? res.data.messages : [DEFAULT_WELCOME]);
+      setHistoryOpen(false);
+    } catch {
+      // fallback silently
+    }
+  };
+
+  const handleDeleteConversation = async (e, convId) => {
+    e.stopPropagation();
+    try {
+      await api.delete(`/assistant/conversations/${convId}`);
+      setConversations((prev) => prev.filter((c) => c._id !== convId));
+      if (activeConversationId === convId) {
+        handleNewChat();
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const handleAskAssistant = async (e) => {
     e.preventDefault();
-    if (!question.trim()) return;
+    if (!question.trim() || asking) return;
+
+    const userText = question.trim();
+    setMessages((prev) => [...prev, { role: 'user', content: userText }]);
+    setQuestion('');
     setAsking(true);
+
     try {
-      const res = await api.post('/assistant/ask', { question });
-      setAnswer(res.data.answer);
+      const res = await api.post('/assistant/ask', {
+        question: userText,
+        conversationId: activeConversationId,
+      });
+
+      setMessages((prev) => [...prev, { role: 'assistant', content: res.data.answer }]);
+
+      if (res.data.conversation?._id) {
+        setActiveConversationId(res.data.conversation._id);
+        fetchConversations();
+      }
     } catch (err) {
-      setAnswer(err.response?.data?.message || 'Unable to reach Smart Farm Assistant right now.');
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: err.response?.data?.message || 'Unable to reach Smart Farm Assistant right now.',
+        },
+      ]);
     } finally {
       setAsking(false);
     }
@@ -217,23 +293,121 @@ export default function OwnerDashboard() {
         </div>
       </div>
 
-      {/* Smart Farm Assistant Drawer */}
+      {/* Smart Farm Assistant Drawer with Saved Conversations & New Chat */}
       {assistantOpen && (
         <div className="rounded-2xl border border-brand-primary/30 bg-white p-5 shadow-md">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
             <h2 className="flex items-center gap-2 text-sm font-bold text-brand-dark">
-              <Bot className="h-5 w-5 text-brand-primary" /> PoultryPro Smart Farm Assistant
+              <Bot className="h-5 w-5 text-brand-primary" /> PoultryPro AI Assistant
             </h2>
-            <button onClick={() => setAssistantOpen(false)} className="text-xs text-gray-400 hover:text-gray-700">
-              Close
-            </button>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleNewChat}
+                className="inline-flex items-center gap-1 rounded-lg bg-brand-light px-2.5 py-1 text-xs font-bold text-brand-dark hover:bg-brand-primary hover:text-white"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" /> New Chat
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(!historyOpen)}
+                className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+              >
+                <History className="h-3.5 w-3.5" /> Saved ({conversations.length})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAssistantOpen(false)}
+                className="ml-1 text-xs font-semibold text-gray-400 hover:text-gray-700"
+              >
+                Close
+              </button>
+            </div>
           </div>
+
+          {/* Saved Conversations List */}
+          {historyOpen && (
+            <div className="mt-3 max-h-48 overflow-y-auto rounded-xl border border-gray-200 bg-gray-50 p-2">
+              {conversations.length === 0 ? (
+                <p className="py-3 text-center text-xs text-gray-500">
+                  No saved conversations yet. Start chatting below to save automatically!
+                </p>
+              ) : (
+                <ul className="space-y-1">
+                  {conversations.map((conv) => (
+                    <li
+                      key={conv._id}
+                      onClick={() => handleSelectConversation(conv._id)}
+                      className={`flex cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-xs transition ${
+                        activeConversationId === conv._id
+                          ? 'bg-brand-primary font-bold text-white'
+                          : 'bg-white text-gray-700 hover:bg-brand-light'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 pr-2">
+                        <p className="truncate">{conv.title}</p>
+                        <p
+                          className={`text-[10px] ${
+                            activeConversationId === conv._id ? 'text-white/80' : 'text-gray-400'
+                          }`}
+                        >
+                          {new Date(conv.updatedAt).toLocaleDateString()} • {conv.messageCount} msgs
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteConversation(e, conv._id)}
+                        className={`rounded p-1 hover:bg-red-500 hover:text-white ${
+                          activeConversationId === conv._id ? 'text-white/80' : 'text-gray-400'
+                        }`}
+                        title="Delete conversation"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {/* Active Chat Messages */}
+          <div className="mt-3 max-h-72 space-y-2.5 overflow-y-auto pr-1">
+            {messages.map((msg, idx) => (
+              <div
+                key={idx}
+                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`max-w-[85%] whitespace-pre-line rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                    msg.role === 'user'
+                      ? 'bg-brand-primary text-white'
+                      : 'bg-brand-light/70 text-brand-dark'
+                  }`}
+                >
+                  {msg.content}
+                </div>
+              </div>
+            ))}
+            {asking && (
+              <div className="flex justify-start">
+                <div className="rounded-2xl bg-gray-100 px-3.5 py-2 text-xs text-gray-500">
+                  Thinking...
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Input Box */}
           <form onSubmit={handleAskAssistant} className="mt-3 flex flex-col gap-2 sm:flex-row">
             <input
               type="text"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Ask e.g. 'How many birds do I currently have?' or 'Compare my active batches'"
+              placeholder="Ask anything..."
               className="flex-1 rounded-xl border border-gray-300 px-3.5 py-2 text-sm focus:border-brand-primary focus:outline-none"
             />
             <button
@@ -241,14 +415,9 @@ export default function OwnerDashboard() {
               disabled={asking}
               className="rounded-xl bg-brand-primary px-5 py-2 text-sm font-bold text-white hover:bg-brand-dark disabled:opacity-60"
             >
-              {asking ? 'Analyzing...' : 'Ask'}
+              {asking ? 'Sending...' : 'Send'}
             </button>
           </form>
-          {answer && (
-            <div className="mt-3 whitespace-pre-line rounded-xl bg-brand-light/70 p-3.5 text-xs leading-relaxed text-brand-dark">
-              {answer}
-            </div>
-          )}
         </div>
       )}
 
@@ -311,7 +480,6 @@ export default function OwnerDashboard() {
 
       {/* Operational Alerts Row */}
       <div className="grid gap-6 lg:grid-cols-2">
-        {/* Low Feed Stock Alerts */}
         <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
           <h3 className="flex items-center gap-2 text-sm font-bold text-brand-dark">
             <AlertTriangle className="h-4 w-4 text-amber-500" /> Low Feed Inventory Alerts
@@ -335,7 +503,6 @@ export default function OwnerDashboard() {
           )}
         </div>
 
-        {/* Upcoming Vaccinations */}
         <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
           <h3 className="flex items-center gap-2 text-sm font-bold text-brand-dark">
             <Syringe className="h-4 w-4 text-blue-600" /> Upcoming Vaccination Schedule
